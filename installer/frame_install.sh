@@ -3,7 +3,7 @@
 # Builds UmeFrame from a source tarball, registers the SteamVR driver with the Frame's own SteamVR,
 # and creates default config files. Never touches system files; everything lives in the user's home.
 #
-#   frame_install.sh install <source.tar.gz> [--restart-steamvr] [--models umetrack|meta] [--meta-models <models.tar.gz>]
+#   frame_install.sh install <source.tar.gz | source-dir> [--restart-steamvr] [--models umetrack|meta] [--meta-models <models.tar.gz>]
 #                    [--umetrack-models <models.tar.gz>]
 #                    [--camtap | --no-camtap]   (default: asks whether to turn the camera tap on, if it isn't yet)
 #                    [--hand-glb <name.glb>] [--hand-model <name>]   (a hand model you made, e.g. from your copy of The
@@ -238,7 +238,12 @@ cmd=${1:-}
 case "$cmd" in
 install|install-prebuilt)
     prebuilt=0; [ "$cmd" = install-prebuilt ] && prebuilt=1
-    tarball=${2:-}; [ -f "$tarball" ] || die "usage: $0 $cmd <$([ $prebuilt = 1 ] && echo fht-frame || echo source).tar.gz> [--restart-steamvr] [--models umetrack|meta] [--meta-models <tar.gz>] [--umetrack-models <tar.gz>]"
+    tarball=${2:-}
+    if [ $prebuilt = 1 ]; then
+        [ -f "$tarball" ] || die "usage: $0 $cmd <fht-frame.tar.gz> [--restart-steamvr] [--models umetrack|meta] [--meta-models <tar.gz>] [--umetrack-models <tar.gz>]"
+    else
+        [ -f "$tarball" ] || [ -d "$tarball" ] || die "usage: $0 $cmd <source.tar.gz | source-dir> [--restart-steamvr] [--models umetrack|meta] [--meta-models <tar.gz>] [--umetrack-models <tar.gz>]"
+    fi
     restart=0; models=""; meta_tar=""; ume_tar=""; camtap=ask; hand_glb=""; hand_model=""; build_models=""
     firmware_args=()
     shift 2
@@ -281,8 +286,31 @@ install|install-prebuilt)
         say "Release $(cat "$B/VERSION" 2>/dev/null || echo '?')"
     else
         command -v cmake >/dev/null && command -v g++ >/dev/null || die "cmake and g++ are needed on the Frame"
-        say "Unpacking source to $SRC"
-        rm -rf "$SRC"; mkdir -p "$SRC"; tar --warning=no-unknown-keyword -xzf "$tarball" -C "$SRC"  # no notes about Windows tar's file flags
+        if [ -d "$tarball" ]; then
+            src_real=$(cd "$tarball" && pwd -P)
+            dst_real=$(mkdir -p "$SRC" && cd "$SRC" && pwd -P)
+            if [ "$src_real" != "$dst_real" ]; then
+                say "Copying source from $src_real to $SRC"
+                rm -rf "$SRC"; mkdir -p "$SRC"
+                tar -C "$src_real" --exclude=./.git --exclude=./build --exclude='./build-*' --exclude=./out \
+                    --exclude=./captures --exclude=./models --exclude='*.zip' -cf - . | tar -xf - -C "$SRC"
+            else
+                say "Using source in $SRC"
+            fi
+        else
+            say "Unpacking source to $SRC"
+            rm -rf "$SRC"; mkdir -p "$SRC"
+            tar --warning=no-unknown-keyword -xzf "$tarball" -C "$SRC"  # no notes about Windows tar's file flags
+            # GitHub source archives (archive/refs/heads/main.tar.gz) wrap everything in one top-level folder.
+            if [ ! -f "$SRC/CMakeLists.txt" ]; then
+                top_dir=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d)
+                if [ -n "$top_dir" ] && [ "$(printf '%s\n' "$top_dir" | wc -l)" -eq 1 ] && [ -f "$top_dir/CMakeLists.txt" ]; then
+                    mv "$top_dir"/* "$top_dir"/.[!.]* "$SRC/" 2>/dev/null || true
+                    rmdir "$top_dir" 2>/dev/null || true
+                fi
+            fi
+        fi
+        [ -f "$SRC/CMakeLists.txt" ] || die "Not a UmeFrame source tree (CMakeLists.txt missing in $SRC)"
         fetch_onnxruntime
         # Without ncnn the tracker still works: it runs the whole network in ONNX Runtime.
         say "ncnn: $NCNN_DIR (built once per ncnn version, ~3 minutes)"
